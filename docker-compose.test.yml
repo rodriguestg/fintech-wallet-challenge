@@ -1,0 +1,48 @@
+# Ambiente exclusivo de testes. Projeto, rede e MySQL separados do docker-compose.yml:
+# daqui não existe rota até o banco de desenvolvimento.
+#
+#   docker compose -f docker-compose.test.yml run --rm --build test
+#   docker compose -f docker-compose.test.yml down
+name: fintech-wallet-test
+
+services:
+  test:
+    build:
+      context: ./backend
+    working_dir: /var/www
+    volumes:
+      - ./backend:/var/www
+      # vendor em volume: pelo bind mount do Windows/macOS, só o boot do PHP leva vários segundos.
+      - vendor:/var/www/vendor
+    environment:
+      APP_ENV: testing
+      # Chave descartável, válida apenas para testes.
+      APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      DB_CONNECTION: mysql
+      DB_HOST: mysql-test
+      DB_PORT: 3306
+      DB_DATABASE: fintech_wallet_test
+      DB_USERNAME: root
+      DB_PASSWORD: test
+    depends_on:
+      mysql-test:
+        condition: service_healthy
+    command: sh -c "composer install --no-interaction --quiet && php artisan test"
+
+  mysql-test:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: test
+      MYSQL_DATABASE: fintech_wallet_test
+    # Dados só em memória e nenhuma porta publicada no host.
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      # TCP: o servidor temporário de inicialização só atende por socket.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ptest", "--silent"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+volumes:
+  vendor:
