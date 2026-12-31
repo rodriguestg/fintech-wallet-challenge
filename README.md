@@ -55,7 +55,7 @@ cd fintech-wallet-challenge
 
 Suba os containers em segundo plano:
 
-docker-compose up -d
+docker-compose up -d --build
 
 AVISO IMPORTANTE SOBRE O PRIMEIRO CARREGAMENTO:
 Como é a primeira execução, os containers irão baixar as dependências:
@@ -83,9 +83,57 @@ Backend (API): http://localhost:8000
 
 O backend possui testes de Feature cobrindo as regras de negócio (Transferências, Autenticação e Filtros de Histórico).
 
-Para rodar os testes localmente via Docker:
+Os testes usam um MySQL 8 próprio, definido em `docker-compose.test.yml`, com dados só em memória e sem acesso ao banco de desenvolvimento:
 
-docker-compose exec app php artisan test
+```bash
+docker compose -f docker-compose.test.yml run --rm --build test
+
+# Remover o ambiente de testes
+docker compose -f docker-compose.test.yml down -v
+```
+
+Não use `docker-compose exec app php artisan test`: o container `app` só tem acesso ao banco de desenvolvimento. Se isso acontecer, o nome do banco fixado no `phpunit.xml` e a trava `TestDatabaseGuard` impedem que ele seja apagado.
+
+## Concorrência e integridade
+
+### O problema
+
+A primeira versão lia o saldo **fora** da transação e sem lock. Com saldo de R$ 100, duas transferências simultâneas de R$ 100 liam "100", as duas eram aprovadas e o remetente terminava com R$ -100. `DB::transaction` sozinho não evita isso: ele garante que tudo seja gravado ou nada, mas não impede que duas transações decidam com base no mesmo saldo.
+
+### A solução
+
+Em `TransferService`, dentro de uma única transação:
+
+1. **Trava as duas carteiras** com `SELECT ... FOR UPDATE`, uma a uma, pela chave primária e em ordem crescente de `id`. Em transferências cruzadas (A→B e B→A), as duas disputam primeiro a mesma linha, então uma espera a outra em vez de gerar deadlock.
+2. **Só então verifica o saldo.** Ninguém mais pode alterá-lo até o commit.
+3. **Grava saldos e lançamentos.** Qualquer falha desfaz tudo.
+4. **Tenta até 3 vezes em caso de deadlock**, relendo os saldos a cada tentativa.
+
+Outras garantias:
+
+- **Dinheiro sem float:** valores são strings decimais, calculados com `bcmath` e gravados em `DECIMAL(15,2)`. A API aceita no máximo duas casas.
+- **Uma carteira por usuário:** índice único em `wallets.user_id`. Se já houver duplicatas, a migration aborta, lista os `user_id` e não altera nada.
+- **Erros:** regras de negócio retornam 422 com mensagem clara. Falhas inesperadas vão para o log e retornam um 500 genérico.
+- **Privacidade:** a resposta não informa o saldo do destinatário.
+
+### Como os testes provam
+
+`TransferConcurrencyTest` usa dois processos PHP com conexões próprias e dados confirmados no banco. O teste segura o lock das carteiras até o MySQL informar que os dois processos estão esperando e só então o libera. A disputa acontece em toda execução, sem depender de `sleep`.
+
+### Trade-offs do lock pessimista
+
+- **A favor:** é simples de entender, e a decisão é sempre tomada com o saldo atual. Com disputa, as transferências esperam na fila em vez de falhar e exigir nova tentativa, como no lock otimista.
+- **Contra:** transferências que envolvem a mesma carteira são processadas uma por vez. Uma conta muito movimentada, como a de um lojista, viraria gargalo.
+- **Cuidado:** o lock dura até o commit. Por isso, nenhuma chamada externa deve entrar nessa transação.
+
+### O que ficou de fora
+
+- **Chave de idempotência:** se o cliente repetir a requisição após um timeout, a transferência acontece duas vezes. O lock não resolve isso, pois são duas requisições válidas.
+- **Histórico financeiro:** `onDelete('cascade')` apaga as transações quando um usuário é excluído. O ideal é `restrict` ou exclusão lógica.
+- **Cadastro atômico:** usuário e carteira são criados sem transação. Uma falha entre os dois deixa um usuário sem carteira, e transferências com ele retornam 422.
+- **Saldo negativo no banco:** a regra está só na aplicação. Um `CHECK (balance >= 0)` seria uma segunda barreira.
+
+---
 
 ## Navegação e Rotas (Frontend)
 

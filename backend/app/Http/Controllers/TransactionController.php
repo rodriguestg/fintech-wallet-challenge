@@ -8,11 +8,6 @@ use App\Models\Transaction;
 
 class TransactionController extends Controller
 {
-    public function __contructor()
-    {
-        $this->middleware('auth:sanctum');
-    }
-
     public function index(Request $request)
     {
         $user = auth()->user();
