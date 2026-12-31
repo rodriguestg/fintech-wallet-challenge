@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Models\Wallet;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
+use PDOException;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
@@ -67,6 +68,31 @@ class TransferConcurrencyTest extends TestCase
             'total' => '200.00',
             'ledger_entries' => 4,
         ], $this->outcome($responses, $alice, $bob));
+    }
+
+    /**
+     * A ordem fixa evita deadlock entre transferências, mas outra rotina ainda pode causar um.
+     */
+    public function test_transfer_is_retried_after_deadlock_without_being_duplicated(): void
+    {
+        $sender = $this->userWithBalance('100.00');
+        $recipient = $this->userWithBalance('0.00');
+
+        $attempts = 0;
+        Transaction::creating(function (Transaction $entry) use (&$attempts) {
+            if ($entry->type === 'received' && ++$attempts === 1) {
+                throw new PDOException('SQLSTATE[40001]: Deadlock found when trying to get lock');
+            }
+        });
+
+        $this->actingAs($sender)
+            ->postJson('/api/transfers', ['recipient_email' => $recipient->email, 'amount' => '60.00'])
+            ->assertOk();
+
+        $this->assertSame(2, $attempts);
+        $this->assertSame('40.00', $sender->wallet()->first()->balance);
+        $this->assertSame('60.00', $recipient->wallet()->first()->balance);
+        $this->assertSame(2, Transaction::count());
     }
 
     private function userWithBalance(string $balance): User
