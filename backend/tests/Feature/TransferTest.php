@@ -46,8 +46,11 @@ class TransferTest extends TestCase
             'amount' => 100,
         ]);
 
-        $response->assertStatus(500);
-        $response->assertJson(['success' => false]);
+        $response->assertStatus(422);
+        $response->assertJson([
+            'success' => false,
+            'message' => 'Saldo insuficiente para realizar a transferência.',
+        ]);
         $this->assertEquals(50, $sender->wallet->fresh()->balance);
         $this->assertEquals(0, $recipient->wallet->fresh()->balance);
     }

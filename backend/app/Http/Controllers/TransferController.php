@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\TransferException;
 use App\Http\Requests\TransferRequest;
 use App\Services\TransferService;
 use App\Models\User;
+use Throwable;
 
 class TransferController extends Controller
 {
@@ -21,19 +23,26 @@ class TransferController extends Controller
         $sender = auth()->user();
         $recipient = User::where('email', $request->recipient_email)->firstOrFail();
 
-        try{
-            $result = $this->transferService->transferUser($sender, $recipient, $request->amount);
+        try {
+            $result = $this->transferService->transferUser(
+                $sender,
+                $recipient,
+                (string) $request->validated('amount')
+            );
 
-
-            if($result['success']) {
-                return response()->json($result, 200);
-            }
-
-            return response()->json($result, 422);
-        } catch (\Exception $e) {
+            return response()->json($result, 200);
+        } catch (TransferException $e) {
             return response()->json([
                 'success' => false,
-                'message' => "Erro ao processar a transferência: " . $e->getMessage()
+                'message' => $e->getMessage(),
+            ], 422);
+        } catch (Throwable $e) {
+            // O detalhe fica no log. A resposta é genérica mesmo com APP_DEBUG=true.
+            report($e);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Não foi possível concluir a transferência. Tente novamente mais tarde.',
             ], 500);
         }
     }
