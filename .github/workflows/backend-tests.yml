@@ -1,0 +1,23 @@
+name: Testes do backend
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # Mesmo ambiente usado localmente: PHP do Dockerfile e MySQL 8 descartável.
+      - name: Executar testes
+        run: docker compose -f docker-compose.test.yml run --rm --build test
+
+      - name: Log do MySQL
+        if: failure()
+        run: docker compose -f docker-compose.test.yml logs mysql-test
